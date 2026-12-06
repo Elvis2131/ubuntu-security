@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# cis-harden - audit and remediate Ubuntu 24.04 LTS against the
+#              CIS Ubuntu Linux 24.04 LTS Benchmark v2.0.0.
+set -o nounset -o pipefail
+umask 022 # new config dirs must stay readable by unprivileged daemons; state/logs are chmod-ed explicitly
+
+CIS_VERSION=1.0.0
+CIS_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+export CIS_HOME
+# shellcheck source=lib/load.sh
+source "$CIS_HOME/lib/load.sh"
+
+usage() {
+	cat <<'EOF'
+Usage: cis-harden COMMAND [options]
+
+Commands:
+  audit                 Check the system; change nothing.
+  remediate             Audit, fix failing controls, re-audit to verify.
+  list                  List controls (id, type, profiles, implementation).
+  runs                  List remediation runs that can be rolled back.
+  rollback RUN_ID       Restore every file changed by a remediation run.
+  version               Print version.
+
+Options:
+  -l, --level 1|2           Benchmark level (default 1; 2 includes 1)
+  -p, --profile server|workstation  (default server)
+  -o, --only IDS            Only these ids/section prefixes, e.g. 5.1,6.2.3.4
+  -s, --skip IDS            Skip ids/section prefixes (site exceptions)
+  -n, --dry-run             Show what remediation would change
+  -c, --config FILE         Site policy file (default /etc/cis-harden.conf,
+                            then <install dir>/etc/cis-harden.conf)
+      --allow-disruptive    Also remediate controls that can affect workloads
+      --report FILE         Write a JSON report
+      --metrics FILE        Write Prometheus textfile metrics
+  -q, --quiet               Only print non-passing controls
+  -v, --verbose             Show details for passing controls and debug logs
+      --no-color            Disable colours
+      --force               Run on a non-Ubuntu-24.04 host
+  -h, --help
+
+Exit codes: 0 compliant | 1 non-compliant | 2 usage/runtime error | 3 locked
+EOF
+}
+
+main() {
+	local cmd=${1:-}
+	[[ -z $cmd || $cmd == -h || $cmd == --help ]] && {
+		usage
+		exit 0
+	}
+	shift
+	local -A cli=()
+	local cfg="" report="" metrics="" force=no rb_id=""
+	while (($#)); do
+		case $1 in
+		-l | --level) cli[CIS_LEVEL]=${2:?--level needs a value}; shift ;;
+		-p | --profile) cli[CIS_PROFILE]=${2:?--profile needs a value}; shift ;;
+		-o | --only) cli[CIS_ONLY]=${2:?--only needs a value}; shift ;;
+		-s | --skip) cli[CIS_SKIP]=${2:?--skip needs a value}; shift ;;
+		-n | --dry-run) cli[CIS_DRY_RUN]=yes ;;
+		-c | --config) cfg=${2:?--config needs a value}; shift ;;
+		--allow-disruptive) cli[CIS_ALLOW_DISRUPTIVE]=yes ;;
+		--report) report=${2:?--report needs a value}; shift ;;
+		--metrics) metrics=${2:?--metrics needs a value}; shift ;;
+		-q | --quiet) CIS_QUIET=1 ;;
+		-v | --verbose) CIS_VERBOSE=1 ;;
+		--no-color) CIS_COLOR=never ;;
+		--force) force=yes ;;
+		-h | --help) usage; exit 0 ;;
+		-*) die "unknown option: $1 (see --help)" 2 ;;
+		*)
+			[[ $cmd == rollback && -z $rb_id ]] || die "unexpected argument: $1" 2
+			rb_id=$1
+			;;
+		esac
+		shift
+	done
+
+	case $cmd in
+	audit | remediate | list | runs | rollback | version) ;;
+	*) die "unknown command: $cmd (see --help)" 2 ;;
+	esac
+	[[ $cmd == version ]] && {
+		echo "cis-harden $CIS_VERSION (CIS Ubuntu Linux 24.04 LTS Benchmark v2.0.0)"
+		exit 0
+	}
+
+	# Precedence: CLI > config file > environment > defaults.
+	if [[ -z $cfg ]]; then
+		[[ -f /etc/cis-harden.conf ]] && cfg=/etc/cis-harden.conf || cfg=$CIS_HOME/etc/cis-harden.conf
+	fi
+	[[ -r $cfg ]] || die "config not readable: $cfg" 2
+	# shellcheck disable=SC1090
+	source "$cfg"
+	local k
+	for k in "${!cli[@]}"; do printf -v "$k" '%s' "${cli[$k]}"; done
+	CIS_MODE=$cmd
+	cis_load_controls
+	validate_config
+
+	if [[ $cmd == list ]]; then
+		local id
+		printf '%-10s %-9s %-16s %-3s %-22s %s\n' ID TYPE PROFILES SEL IMPL TITLE
+		while read -r id; do
+			printf '%-10s %-9s %-16s %-3s %-22s %s\n' "$id" "${M_TYPE[$id]}" "${M_PROF[$id]}" \
+				"$(control_selected "$id" && echo yes || echo -)" "${C_IMPL[$id]}${C_FLAGS[$id]:+ (${C_FLAGS[$id]})}" "${M_TITLE[$id]}"
+		done < <(sorted_ids "${C_IDS[@]}")
+		exit 0
+	fi
+
+	preflight "$force"
+	mkdir -p "$CIS_STATE_DIR" || die "cannot create $CIS_STATE_DIR" 2
+	exec 9>"$CIS_STATE_DIR/.lock"
+	flock -n 9 || die "another cis-harden run holds $CIS_STATE_DIR/.lock" 3
+
+	if [[ $cmd == runs ]]; then
+		list_runs
+		exit 0
+	fi
+	if [[ $cmd == rollback ]]; then
+		[[ -n $rb_id ]] || die "rollback needs a RUN_ID (see: cis-harden runs)" 2
+		CIS_LOG_FILE=$CIS_LOG_DIR/rollback-$rb_id.log
+		mkdir -p "$CIS_LOG_DIR"
+		rollback_run "$rb_id" | tee -a "$CIS_LOG_FILE"
+		exit 0
+	fi
+
+	cis_init_run
+	trap 'cis_finish_run' EXIT
+	trap 'log WARN "interrupted"; exit 130' INT TERM
+	log INFO "cis-harden $CIS_VERSION run $CIS_RUN_ID started (config $cfg)"
+	run_selected
+	print_summary
+	[[ -n $report ]] && write_json_report "$report"
+	write_json_report "$CIS_STATE_DIR/last-report.json"
+	[[ -n $metrics ]] && write_metrics "$metrics"
+	local rc=0
+	exit_code || rc=1
+	log INFO "run $CIS_RUN_ID finished rc=$rc"
+	exit "$rc"
+}
+
+preflight() {
+	local force=$1 c
+	if [[ -z ${CIS_ROOT:-} && $EUID -ne 0 ]]; then
+		die "must run as root (sudo cis-harden ...)" 2
+	fi
+	if [[ $force != yes ]]; then
+		local id ver
+		id=$(. "${CIS_ROOT:-}/etc/os-release" 2>/dev/null && echo "${ID:-}")
+		ver=$(. "${CIS_ROOT:-}/etc/os-release" 2>/dev/null && echo "${VERSION_ID:-}")
+		[[ $id == ubuntu && $ver == 24.04 ]] || die "this benchmark targets Ubuntu 24.04 (found ${id:-?} ${ver:-?}); use --force to override" 2
+	fi
+	((BASH_VERSINFO[0] >= 5)) || die "bash >= 5 required" 2
+	for c in awk sed grep find stat timeout flock findmnt cmp mktemp; do
+		command -v "$c" >/dev/null || die "required command missing: $c" 2
+	done
+}
+
+main "$@"

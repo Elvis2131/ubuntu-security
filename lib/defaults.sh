@@ -1,0 +1,85 @@
+# shellcheck shell=bash
+# Defaults for every tunable. Single source of truth: each value is the
+# benchmark-compliant default; ${VAR:=...} keeps environment/config overrides.
+
+: "${CIS_LEVEL:=1}"
+: "${CIS_PROFILE:=server}"
+: "${CIS_SKIP:=}"
+: "${CIS_ONLY:=}"
+: "${CIS_ALLOW_DISRUPTIVE:=no}"
+: "${CIS_PURGE_SERVICES:=no}"
+: "${CIS_DRY_RUN:=no}"
+: "${CIS_CONTROL_TIMEOUT:=300}"
+: "${CIS_CMD_TIMEOUT:=600}"
+: "${CIS_HOOK_TIMEOUT:=120}"
+: "${CIS_STATE_DIR:=/var/lib/cis-harden}"
+: "${CIS_LOG_DIR:=/var/log/cis-harden}"
+
+: "${CIS_BANNER_TEXT:=Authorized users only. All activity may be monitored and reported.}"
+
+: "${CIS_SSH_ALLOW_GROUPS:=}"
+: "${CIS_SSH_ALLOW_USERS:=}"
+: "${CIS_SSH_LISTEN_ADDRESS:=}"
+: "${CIS_SSH_CLIENT_ALIVE_INTERVAL:=15}"
+: "${CIS_SSH_CLIENT_ALIVE_COUNT_MAX:=3}"
+: "${CIS_SSH_WEAK_CIPHERS:=3des-cbc,aes128-cbc,aes192-cbc,aes256-cbc,arcfour,arcfour128,arcfour256,blowfish-cbc,cast128-cbc,rijndael-cbc@lysator.liu.se}"
+: "${CIS_SSH_WEAK_KEX:=diffie-hellman-group1-sha1,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1}"
+: "${CIS_SSH_WEAK_MACS:=hmac-md5,hmac-md5-96,hmac-ripemd160,hmac-sha1-96,umac-64@openssh.com,hmac-md5-etm@openssh.com,hmac-md5-96-etm@openssh.com,hmac-ripemd160-etm@openssh.com,hmac-sha1-96-etm@openssh.com,umac-64-etm@openssh.com,umac-128-etm@openssh.com}"
+
+: "${CIS_UFW_ALLOW_IN:=22/tcp}"
+: "${CIS_UFW_ALLOW_OUT:=53 80/tcp 443/tcp 123/udp}"
+
+: "${CIS_SUDO_LOGFILE:=/var/log/sudo.log}"
+: "${CIS_SUDO_TIMEOUT:=15}"
+: "${CIS_SU_GROUP:=sugroup}"
+
+: "${CIS_FAILLOCK_DENY:=5}"
+: "${CIS_FAILLOCK_UNLOCK_TIME:=900}"
+: "${CIS_PWQ_MINLEN:=14}"
+: "${CIS_PWQ_DIFOK:=2}"
+: "${CIS_PWQ_MAXREPEAT:=3}"
+: "${CIS_PWQ_MAXSEQUENCE:=3}"
+: "${CIS_PWHISTORY_REMEMBER:=24}"
+: "${CIS_PASS_MAX_DAYS:=365}"
+: "${CIS_PASS_MIN_DAYS:=1}"
+: "${CIS_PASS_WARN_AGE:=7}"
+: "${CIS_PASS_INACTIVE:=45}"
+: "${CIS_TMOUT:=900}"
+: "${CIS_UMASK:=027}"
+
+: "${CIS_GRUB_SUPERUSER:=root}"
+: "${CIS_GRUB_PASSWORD_HASH:=}"
+
+: "${CIS_TIMESYNC:=timesyncd}"
+: "${CIS_NTP_SERVERS:=ntp.ubuntu.com}"
+: "${CIS_NTP_FALLBACK:=ntp.ubuntu.com}"
+: "${CIS_LOGGER:=rsyslog}"
+: "${CIS_RSYSLOG_FILE_MODE:=0640}"
+: "${CIS_AUDIT_BACKLOG_LIMIT:=8192}"
+: "${CIS_AUDIT_MAX_LOG_FILE:=32}"
+: "${CIS_AUDIT_DISK_FULL_ACTION:=single}"
+: "${CIS_AUDIT_DISK_ERROR_ACTION:=syslog}"
+: "${CIS_AUDIT_SPACE_LEFT_ACTION:=email}"
+: "${CIS_AUDIT_ADMIN_SPACE_LEFT_ACTION:=single}"
+: "${CIS_GDM_IDLE_DELAY:=900}"
+: "${CIS_GDM_LOCK_DELAY:=5}"
+: "${CIS_APPROVED_FS_MODULES:=ext4 xfs btrfs vfat fat isofs nls_ascii nls_cp437 nls_utf8}"
+# Pseudo / remote / read-only filesystems skipped by filesystem scans.
+: "${CIS_FS_SCAN_EXCLUDE:=proc,sysfs,cgroup,cgroup2,devtmpfs,devpts,securityfs,pstore,bpf,tracefs,debugfs,configfs,fusectl,mqueue,hugetlbfs,autofs,binfmt_misc,efivarfs,tmpfs,nfs,nfs4,cifs,smb3,squashfs,iso9660,nsfs}"
+
+validate_config() {
+	[[ $CIS_LEVEL =~ ^[12]$ ]] || die "CIS_LEVEL must be 1 or 2 (got '$CIS_LEVEL')"
+	[[ $CIS_PROFILE =~ ^(server|workstation)$ ]] || die "CIS_PROFILE must be server or workstation"
+	[[ $CIS_TIMESYNC =~ ^(timesyncd|chrony)$ ]] || die "CIS_TIMESYNC must be timesyncd or chrony"
+	[[ $CIS_LOGGER =~ ^(rsyslog|journald)$ ]] || die "CIS_LOGGER must be rsyslog or journald"
+	[[ $CIS_CONTROL_TIMEOUT =~ ^[0-9]+$ ]] || die "CIS_CONTROL_TIMEOUT must be an integer"
+	[[ $CIS_HOOK_TIMEOUT =~ ^[0-9]+$ ]] || die "CIS_HOOK_TIMEOUT must be an integer"
+	[[ $CIS_UMASK =~ ^0?[0-7]{3}$ ]] || die "CIS_UMASK must be octal"
+	((CIS_FAILLOCK_DENY >= 1 && CIS_FAILLOCK_DENY <= 5)) || die "CIS_FAILLOCK_DENY must be 1..5"
+	((CIS_PWQ_MINLEN >= 14)) || die "CIS_PWQ_MINLEN must be >= 14"
+	((CIS_PWHISTORY_REMEMBER >= 24)) || die "CIS_PWHISTORY_REMEMBER must be >= 24"
+	((CIS_PASS_MAX_DAYS >= 1 && CIS_PASS_MAX_DAYS <= 365)) || die "CIS_PASS_MAX_DAYS must be 1..365"
+	((CIS_TMOUT >= 1 && CIS_TMOUT <= 900)) || die "CIS_TMOUT must be 1..900"
+	((CIS_SUDO_TIMEOUT >= 0 && CIS_SUDO_TIMEOUT <= 15)) || die "CIS_SUDO_TIMEOUT must be 0..15"
+	return 0
+}

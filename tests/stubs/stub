@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Generic command stub for unit tests. Symlink it under the name of the
+# command to fake. Every call is appended to $STUB_LOG. Behaviour is looked up
+# in $STUB_DIR, most specific first:
+#   <cmd>.<arg1>.<arg2>.out | <cmd>.<arg1>.out | <cmd>.out   -> printed
+#   same names with .rc                                      -> exit status
+#   <cmd>.sh                                                 -> executed (gets args)
+name=${0##*/}
+printf '%s %s\n' "$name" "$*" >>"${STUB_LOG:?STUB_LOG unset}"
+d=${STUB_DIR:?STUB_DIR unset}
+if [[ -f $d/$name.sh ]]; then
+	exec bash "$d/$name.sh" "$@"
+fi
+for k in "$name.${1:-}.${2:-}" "$name.${1:-}" "$name"; do
+	if [[ -f $d/$k.out || -f $d/$k.rc ]]; then
+		[[ -f $d/$k.out ]] && cat "$d/$k.out"
+		exit "$(cat "$d/$k.rc" 2>/dev/null || echo 0)"
+	fi
+done
+exit 0
