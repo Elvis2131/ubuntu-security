@@ -222,3 +222,21 @@ detail_of() {
 	CIS_ALLOW_DISRUPTIVE=yes remediate 7.2.10
 	[[ $(status_of 7.2.10) == FIXED && ! -e $CIS_ROOT/home/alice/.rhosts ]]
 }
+
+@test "7.1.x/6.2.3.10: a filesystem scan that timed out is reported, not repeated" {
+	echo 'partial' >"$CIS_CACHE_DIR/fs_walk.12345" # left behind by a killed walk
+	local c
+	for c in world_writable unowned privileged; do
+		run audit "$c"
+		assert_status 2
+		assert_contains "$output" "did not finish within the time limit"
+	done
+	[[ $(stub_calls findmnt) -eq 0 ]] # no second walk was started
+}
+
+@test "6.2.3.10: privileged binaries come from the shared walk, skipping nosuid/noexec mounts" {
+	printf '%s\n' "/ rw,relatime" "/tmp rw,nosuid,nodev" "/opt/app rw,noexec" | stub findmnt
+	printf '%s\n' "suid $CIS_ROOT/usr/bin/sudo" "suid $CIS_ROOT/tmp/evil" "suid $CIS_ROOT/opt/app/bin/x" "ww-file $CIS_ROOT/x" >"$CIS_CACHE_DIR/fs_walk"
+	run _privileged_files
+	[[ $output == /usr/bin/sudo ]]
+}

@@ -26,8 +26,17 @@ _fs_walk() {
 	done | sort -u
 }
 _fs_scan() { cache fs_walk _fs_walk | awk -v t="$1" '$1==t { sub(/^[^ ]+ /,""); print }'; }
+# A walk that was killed (timeout) leaves its temp file behind and no result.
+# Report that instead of repeating a scan that is known to exceed the limit.
+_fs_ready() {
+	if [[ ! -f $CIS_CACHE_DIR/fs_walk ]] && compgen -G "$CIS_CACHE_DIR/fs_walk.*" >/dev/null; then
+		say "filesystem scan did not finish within the time limit earlier in this run; not repeated (raise the limit with: control -t, or CIS_FS_SCAN_EXCLUDE)"
+		return 2
+	fi
+}
 
 audit_world_writable() {
+	_fs_ready || return 2
 	local n
 	while read -r f; do [[ -n $f ]] && bad "world-writable file: ${f#"$ROOT"}"; done < <(_fs_scan ww-file | head -50)
 	while read -r f; do [[ -n $f ]] && bad "world-writable dir without sticky bit: ${f#"$ROOT"}"; done < <(_fs_scan ww-dir | head -50)
@@ -36,6 +45,7 @@ audit_world_writable() {
 	verdict
 }
 fix_world_writable() {
+	_fs_ready || return 2
 	local f
 	while read -r f; do
 		[[ -n $f ]] || continue
@@ -55,13 +65,14 @@ fix_world_writable() {
 control -t 1800 7.1.11 world_writable
 
 audit_unowned() {
+	_fs_ready || return 2
 	local f
 	while read -r f; do [[ -n $f ]] && bad "no owner/group: ${f#"$ROOT"}"; done < <(_fs_scan unowned | head -50)
 	verdict
 }
 control -t 1800 7.1.12 unowned
 
-_suid_list() { _fs_scan suid | _unroot; }
+_suid_list() { _fs_ready && _fs_scan suid | _unroot; }
 control -t 1800 7.1.13 review "Review SUID/SGID binaries against the approved list:" _suid_list
 
 # ============================================ 7.2 local users and groups

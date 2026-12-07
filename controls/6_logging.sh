@@ -167,12 +167,18 @@ control 6.2.3.8 audit_rules system_locale_network "-w /etc/networks -p wa -k sys
 control 6.2.3.9 audit_rules system_locale_netplan "-w /etc/netplan -p wa -k system-locale"
 
 # 6.2.3.10 - privileged commands are discovered at run time (SUID/SGID scan).
+# Re-uses the single cached filesystem walk shared with 7.1.11-7.1.13 (see
+# _fs_walk) and keeps only binaries on mounts where SUID/exec is effective.
 _privileged_files() {
-	local mp
-	findmnt -n -l -k -it "$CIS_FS_SCAN_EXCLUDE" -o TARGET,OPTIONS 2>/dev/null | grep -Ev '(noexec|nosuid)' | awk '{print $1}' |
-		while read -r mp; do
-			find "$ROOT$mp" -xdev -type f \( -perm -4000 -o -perm -2000 \) 2>/dev/null
-		done | _unroot | sort -u
+	{
+		findmnt -n -l -k -it "$CIS_FS_SCAN_EXCLUDE" -o TARGET,OPTIONS 2>/dev/null |
+			awk '{ print "M", ($2 ~ /(^|,)(noexec|nosuid)(,|$)/ ? 0 : 1), $1 }'
+		_fs_scan suid | _unroot | sed 's/^/F /'
+	} | awk '
+		$1 == "M" { ok[$3] = $2; next }
+		{ f = substr($0, 3); m = f
+		  while (!(m in ok)) { if (m == "/" || m == "") { m = "/"; break }; sub(/\/[^\/]*$/, "", m); if (m == "") m = "/" }
+		  if (ok[m]) print f }' | sort -u
 }
 _privileged_rules() {
 	local f u
@@ -182,17 +188,19 @@ _privileged_rules() {
 	done
 }
 audit_privileged() {
+	_fs_ready || return 2
 	local -a rules
 	mapfile -t rules < <(_privileged_rules)
 	((${#rules[@]})) || return $R_PASS
 	audit_audit_rules privileged "${rules[@]}"
 }
 fix_privileged() {
+	_fs_ready || return 2
 	local -a rules
 	mapfile -t rules < <(_privileged_rules)
 	fix_audit_rules privileged "${rules[@]}"
 }
-control -t 900 6.2.3.10 privileged
+control -t 1800 6.2.3.10 privileged
 
 control 6.2.3.11 audit_rules identity_group "-w /etc/group -p wa -k identity"
 control 6.2.3.12 audit_rules identity_passwd "-w /etc/passwd -p wa -k identity"

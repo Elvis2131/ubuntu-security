@@ -91,6 +91,24 @@ status_of() { # id -> status from results
 	[[ $((SECONDS - t0)) -le 3 ]]
 }
 
+@test "a timed-out control is killed with its whole process tree (no orphaned scans)" {
+	audit_hang() { bash -c 'sleep 31.7; :' & wait; }
+	CIS_MODE=audit CIS_ONLY=9.4
+	run_selected >/dev/null
+	[[ $(status_of 9.4) == ERROR ]]
+	sleep 0.5
+	! pgrep -f 'sleep 31.7' >/dev/null
+}
+
+@test "if the run directory disappears the run aborts once, clearly (no cascade)" {
+	audit_ok() { rm -rf "$CIS_RUN_DIR"; return $R_PASS; }
+	CIS_MODE=audit CIS_ONLY=9.1,9.2
+	run run_selected
+	assert_status 2
+	assert_contains "$output" "disappeared during the run"
+	refute_contains "$output" "No such file"
+}
+
 @test "remediate fixes, re-audits and reports FIXED" {
 	CIS_MODE=remediate CIS_ONLY=9.2
 	run_selected >/dev/null

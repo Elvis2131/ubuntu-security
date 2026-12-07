@@ -127,8 +127,8 @@ main() {
 	fi
 
 	cis_init_run
-	trap 'cis_finish_run' EXIT
-	trap 'log WARN "interrupted"; exit 130' INT TERM
+	trap 'cis_kill_children; cis_finish_run' EXIT
+	trap 'log WARN "interrupted"; exit 130' INT TERM HUP
 	log INFO "cis-harden $CIS_VERSION run $CIS_RUN_ID started (config $cfg)"
 	run_selected
 	print_summary
@@ -153,7 +153,7 @@ preflight() {
 		[[ $id == ubuntu && $ver == 24.04 ]] || die "this benchmark targets Ubuntu 24.04 (found ${id:-?} ${ver:-?}); use --force to override" 2
 	fi
 	((BASH_VERSINFO[0] >= 5)) || die "bash >= 5 required" 2
-	for c in awk sed grep find stat timeout flock findmnt cmp mktemp; do
+	for c in awk sed grep find stat timeout flock findmnt cmp mktemp pgrep; do
 		command -v "$c" >/dev/null || die "required command missing: $c" 2
 	done
 }

@@ -126,8 +126,36 @@ sorted_ids() { printf '%s\n' "$@" | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n -k5,5n;
 # ------------------------------------------------------------------- runner --
 _now_ms() { printf '%s' "$(($(date +%s%N) / 1000000))"; }
 
+# Process-tree helpers: a control may start children of its own (find,
+# apt, aideinit). Killing only the subshell would orphan them, and orphans
+# keep scanning and keep holding the run lock (fd 9).
+_descendants() { # pid -> every descendant pid, depth first
+	local c
+	for c in $(pgrep -P "$1" 2>/dev/null); do
+		_descendants "$c"
+		echo "$c"
+	done
+}
+_kill_tree() { # pid
+	local p=$1 all
+	kill -STOP "$p" 2>/dev/null || return 0 # freeze it so it cannot fork more
+	all=$(_descendants "$p")
+	# shellcheck disable=SC2086
+	kill -TERM "$p" $all 2>/dev/null
+	# shellcheck disable=SC2086
+	kill -CONT "$p" $all 2>/dev/null
+	return 0
+}
+
+# Stop whatever run_isolated is currently running (EXIT/INT/TERM cleanup).
+cis_kill_children() {
+	[[ -n ${CIS_CUR_WD:-} ]] && _kill_tree "$CIS_CUR_WD"
+	[[ -n ${CIS_CUR_PID:-} ]] && _kill_tree "$CIS_CUR_PID"
+	CIS_CUR_PID='' CIS_CUR_WD=''
+}
+
 # Run "$@" in a subshell with a watchdog. Output -> $out. Returns its status,
-# or 124 if it was killed for exceeding the timeout.
+# or 124 if it was killed for exceeding the timeout (with all its children).
 # The watchdog closes every inherited descriptor (stdout pipe, bats fd 3, the
 # run lock on fd 9) so it can never keep a pipe or the lock alive, and it
 # kills its own sleep when cancelled so no orphan is left behind.
@@ -137,16 +165,22 @@ run_isolated() { # seconds outfile cmd...
 	rm -f "$out.timeout"
 	("$@") >"$out" 2>&1 </dev/null &
 	pid=$!
+	CIS_CUR_PID=$pid
 	(
 		trap 'kill $! 2>/dev/null; exit 0' TERM
 		sleep "$secs" &
 		wait $!
-		kill -TERM "$pid" 2>/dev/null && : >"$out.timeout"
+		if kill -0 "$pid" 2>/dev/null; then
+			: >"$out.timeout"
+			_kill_tree "$pid"
+		fi
 	) >/dev/null 2>&1 </dev/null 3>&- 9>&- &
 	wd=$!
+	CIS_CUR_WD=$wd
 	wait "$pid" || rc=$?
 	kill -TERM "$wd" 2>/dev/null
 	wait "$wd" 2>/dev/null
+	CIS_CUR_PID='' CIS_CUR_WD=''
 	if [[ -f $out.timeout ]]; then
 		rm -f "$out.timeout"
 		printf 'timed out after %ss\n' "$secs" >>"$out"
@@ -175,11 +209,16 @@ _status_of_audit() { # rc
 
 run_control() { # id
 	local id=$1 out="$CIS_RUN_DIR/out.$$" rc status detail t0
+	# Fail fast instead of reporting every remaining control as ERROR.
+	[[ -d $CIS_RUN_DIR ]] || die "run directory $CIS_RUN_DIR disappeared during the run (removed by another process?); aborting" 2
 	t0=$(_now_ms)
+	if ((${C_TIMEOUT[$id]} > ${CIS_CONTROL_TIMEOUT:-300})) && [[ -t 2 && ${CIS_QUIET:-0} -lt 1 ]]; then
+		printf '... %s %s (long-running check, limit %ss)\n' "$id" "${M_TITLE[$id]}" "${C_TIMEOUT[$id]}" >&2
+	fi
 	rc=0
 	run_isolated "${C_TIMEOUT[$id]}" "$out" _call audit "$id" || rc=$?
 	status=$(_status_of_audit "$rc")
-	detail=$(<"$out")
+	{ detail=$(<"$out"); } 2>/dev/null
 	[[ $status == ERROR ]] && detail="audit error (rc=$rc)${detail:+: $detail}"
 
 	# Manual recommendations are never remediated automatically.
@@ -199,7 +238,7 @@ run_control() { # id
 			rc=0
 			run_isolated "${C_TIMEOUT[$id]}" "$out" _call fix "$id" || rc=$?
 			local fixout
-			fixout=$(<"$out")
+			{ fixout=$(<"$out"); } 2>/dev/null
 			cache_clear
 			if [[ $rc -eq $R_REVIEW ]]; then
 				status=MANUAL
